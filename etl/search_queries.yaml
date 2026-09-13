@@ -12,6 +12,19 @@ newgrad:
     "Associate MTS" OR "SMTS" OR "Entry Level" OR "SDE I" OR "Junior Software" OR 
     "Campus" OR "Early Talent" OR "Rotational" OR "Technology Analyst") 
     ("Software Engineer" OR "Developer" OR "SDE") -Senior -Sr -Staff -Principal -Director
+
+  additional_queries:
+    - >
+      (site:amazon.jobs OR site:jobs.careers.microsoft.com OR
+      site:google.com/about/careers/applications/jobs OR site:metacareers.com/jobs OR
+      site:jobs.apple.com) ("Software Engineer" OR "SDE" OR "Developer")
+      ("New Grad" OR "University" OR "Entry Level" OR "Early Career" OR "SDE I")
+      -Senior -Staff -Principal -Manager
+    - >
+      (site:careers.jpmorgan.com OR site:higher.gs.com OR
+      site:careers.americanexpress.com OR site:careers.bankofamerica.com OR
+      site:jobs.citi.com) ("Software Engineer" OR "Technology Analyst" OR
+      "Application Developer") -Senior -Staff -Principal -Manager -Director
   
   keywords:
     - "New Grad"
@@ -42,6 +55,19 @@ midlevel:
     "MTS" OR "Member of Technical Staff" OR "Backend") 
     ("Distributed Systems" OR "Java" OR "Cloud") 
     -Intern -Senior -Sr -Staff -Principal -Director -"New Grad"
+
+  additional_queries:
+    - >
+      (site:amazon.jobs OR site:jobs.careers.microsoft.com OR
+      site:google.com/about/careers/applications/jobs OR site:metacareers.com/jobs OR
+      site:jobs.apple.com) ("Software Engineer II" OR "SDE II" OR
+      "Backend Engineer" OR "Infrastructure Engineer") -Senior -Staff -Principal -Manager
+    - >
+      (site:careers.jpmorgan.com OR site:higher.gs.com OR
+      site:careers.americanexpress.com OR site:careers.bankofamerica.com OR
+      site:jobs.citi.com) ("Software Engineer II" OR "Software Engineer" OR
+      "Application Developer" OR "Backend Engineer")
+      -Senior -Staff -Principal -Manager -Director
   
   keywords:
     - "Software Engineer"

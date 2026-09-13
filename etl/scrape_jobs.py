@@ -7,6 +7,7 @@ import time
 import hashlib
 import argparse
 import json
+import os
 from pathlib import Path
 from typing import List, Dict, Optional
 from datetime import datetime
@@ -27,6 +28,8 @@ from etl.ats_feeds import (
     discover_targets,
     fetch_all_targets,
     is_recent,
+    is_intermediary_company,
+    jobs_are_semantic_duplicates,
     load_seed_targets,
     matches_job_level,
     merge_targets,
@@ -52,6 +55,15 @@ ATS_URL_MARKERS = [
     "eightfold.ai", "apply.workable.com", "recruitee.com", "successfactors.com",
 ]
 
+DIRECT_CAREER_URL_MARKERS = [
+    "amazon.jobs", "jobs.careers.microsoft.com", "google.com/about/careers",
+    "metacareers.com/jobs", "jobs.apple.com", "careers.jpmorgan.com",
+    "higher.gs.com", "careers.americanexpress.com", "careers.bankofamerica.com",
+    "jobs.citi.com",
+]
+
+JOB_URL_MARKERS = ATS_URL_MARKERS + DIRECT_CAREER_URL_MARKERS
+
 
 def load_search_queries() -> Dict:
     """Load search queries from YAML config."""
@@ -60,7 +72,9 @@ def load_search_queries() -> Dict:
         return yaml.safe_load(f)
 
 
-def google_search_jobs_api(query: str, max_results: int = 20) -> List[str]:
+def google_search_jobs_api(
+    query: str, max_results: int = 20, date_restrict: str = "d1"
+) -> List[str]:
     """
     Search for jobs using Google Custom Search API.
 
@@ -80,10 +94,12 @@ def google_search_jobs_api(query: str, max_results: int = 20) -> List[str]:
         return []
 
     try:
-        results = api_client.search_jobs(query, max_results=max_results)
+        results = api_client.search_jobs(
+            query, max_results=max_results, date_restrict=date_restrict
+        )
         urls = [
             r["link"] for r in results
-            if r.get("link") and any(p in r["link"] for p in ATS_URL_MARKERS)
+            if r.get("link") and any(p in r["link"] for p in JOB_URL_MARKERS)
         ]
 
         if urls:
@@ -143,7 +159,12 @@ def setup_selenium_driver(headless: bool = True) -> Optional[webdriver.Chrome]:
         return None
 
 
-def google_search_jobs_selenium(query: str, max_results: int = 20, headless: bool = True) -> List[str]:
+def google_search_jobs_selenium(
+    query: str,
+    max_results: int = 20,
+    headless: bool = True,
+    time_filter: str = "qdr:d",
+) -> List[str]:
     """Selenium fallback for Google search."""
     if not SELENIUM_AVAILABLE:
         print("❌ Selenium not available")
@@ -157,7 +178,10 @@ def google_search_jobs_selenium(query: str, max_results: int = 20, headless: boo
         return []
     
     try:
-        search_url = f"https://www.google.com/search?q={query}&tbs=qdr:d&num={max_results}"
+        search_url = (
+            f"https://www.google.com/search?q={query}&tbs={time_filter}"
+            f"&num={max_results}"
+        )
         driver.get(search_url)
         time.sleep(2)
         
@@ -167,7 +191,7 @@ def google_search_jobs_selenium(query: str, max_results: int = 20, headless: boo
             try:
                 url = result.get_attribute("href")
                 if url and url.startswith("http") and "google.com" not in url:
-                    if any(platform in url for platform in ATS_URL_MARKERS):
+                    if any(platform in url for platform in JOB_URL_MARKERS):
                         job_urls.append(url)
                         if len(job_urls) >= max_results:
                             break
@@ -185,7 +209,12 @@ def google_search_jobs_selenium(query: str, max_results: int = 20, headless: boo
     return job_urls
 
 
-def google_search_jobs(query: str, max_results: int = 20, headless: bool = True) -> List[str]:
+def google_search_jobs(
+    query: str,
+    max_results: int = 20,
+    headless: bool = True,
+    time_filter: str = "qdr:d",
+) -> List[str]:
     """
     Hybrid search with 3-tier fallback:
     1. SerpAPI (most reliable, 100 free/month)
@@ -206,12 +235,14 @@ def google_search_jobs(query: str, max_results: int = 20, headless: bool = True)
         print("🔍 Trying SerpAPI (Tier 1 - Most Reliable)...")
         try:
             # Send the full YAML query directly to SerpAPI
-            results = serpapi_client.search_jobs(query, num_results=max_results)
+            results = serpapi_client.search_jobs(
+                query, num_results=max_results, time_filter=time_filter
+            )
 
-            # Filter to ATS platform URLs only
+            # Keep supported ATS and first-party employer career URLs.
             urls = [
                 r["link"] for r in results
-                if r.get("link") and any(p in r["link"] for p in ATS_URL_MARKERS)
+                if r.get("link") and any(p in r["link"] for p in JOB_URL_MARKERS)
             ]
 
             if urls:
@@ -230,12 +261,17 @@ def google_search_jobs(query: str, max_results: int = 20, headless: bool = True)
         print("🔍 Trying Custom Search API (Tier 2)...")
         try:
             # Send the full query directly
-            results = api_client.search_jobs(query, max_results=max_results)
+            date_restrict = "w1" if time_filter == "qdr:w" else "d1"
+            results = api_client.search_jobs(
+                query,
+                max_results=max_results,
+                date_restrict=date_restrict,
+            )
 
-            # Filter to ATS platform URLs only
+            # Keep supported ATS and first-party employer career URLs.
             urls = [
                 r["link"] for r in results
-                if r.get("link") and any(p in r["link"] for p in ATS_URL_MARKERS)
+                if r.get("link") and any(p in r["link"] for p in JOB_URL_MARKERS)
             ]
 
             if urls:
@@ -250,7 +286,9 @@ def google_search_jobs(query: str, max_results: int = 20, headless: bool = True)
     
     # Tier 3: Fallback to Selenium
     print("🔍 Using Selenium (Tier 3 - Fallback)...")
-    return google_search_jobs_selenium(query, max_results, headless)
+    return google_search_jobs_selenium(
+        query, max_results, headless, time_filter=time_filter
+    )
 
 
 def _extract_greenhouse(url: str) -> Optional[Dict]:
@@ -585,6 +623,26 @@ def save_job_to_db(job_data: Dict) -> bool:
             company_data = get_or_create_company(client, job_data['company'])
             if company_data:
                 company_id = company_data['id']
+
+        # Some boards create a new posting ID for the same requisition or
+        # replicate one remote role across many cities. Avoid storing those
+        # reposts while preserving same-title roles with materially different
+        # descriptions.
+        if company_id:
+            same_role = client.client.table("jobs").select(
+                "id,title,description,location,job_url"
+            ).eq("company_id", company_id).eq(
+                "title", job_data["title"]
+            ).eq("is_active", True).limit(25).execute()
+            candidate = {**job_data, "company": job_data.get("company", "")}
+            for existing_job in same_role.data or []:
+                existing_candidate = {
+                    **existing_job,
+                    "company": job_data.get("company", ""),
+                }
+                if jobs_are_semantic_duplicates(candidate, existing_candidate):
+                    print(f"  ⏭️  Semantic repost already exists: {job_data['title']}")
+                    return False
         
         job_record = {
             'company_id': company_id,
@@ -650,6 +708,8 @@ def collect_direct_feed_jobs(level: str, lookback_days: int) -> List[Dict]:
 
     filtered = []
     for job in jobs:
+        if is_intermediary_company(job.get("company", "")):
+            continue
         if not matches_job_level(job.get("title", ""), level):
             continue
         if not is_recent(job, lookback_days):
@@ -696,10 +756,20 @@ def scrape_jobs(
     levels = ["newgrad", "midlevel"] if level == "all" else [level]
     job_urls = []
     for search_level in levels:
-        query = config[search_level]['query']
-        job_urls.extend(
-            google_search_jobs(query, max_results=max_jobs, headless=headless)
+        queries = [(config[search_level]["query"], "qdr:d")]
+        queries.extend(
+            (query, "qdr:w")
+            for query in (config[search_level].get("additional_queries") or [])
         )
+        for query, time_filter in queries:
+            job_urls.extend(
+                google_search_jobs(
+                    query,
+                    max_results=max_jobs,
+                    headless=headless,
+                    time_filter=time_filter,
+                )
+            )
     job_urls = list(dict.fromkeys(job_urls))
     print(f"Found {len(job_urls)} job URLs")
 
@@ -708,6 +778,13 @@ def scrape_jobs(
     for url in tqdm(job_urls[:max_jobs], desc="Extracting"):
         job_data = extract_job_details(url)
         if job_data:
+            if is_intermediary_company(job_data.get("company", "")):
+                print(
+                    f"  🧭 Skipped intermediary listing: "
+                    f"{job_data.get('title', 'Untitled')} at "
+                    f"{job_data.get('company', 'unknown')}"
+                )
+                continue
             if not matches_job_level(job_data.get("title", ""), level):
                 continue
             eligible, reason = assess_us_job_location(
@@ -733,7 +810,10 @@ def scrape_jobs(
         time.sleep(1)
 
     jobs = deduplicate_jobs(direct_jobs + searched_jobs)
-    jobs = select_diverse_jobs(jobs, max_jobs=max_jobs, max_per_company=10)
+    max_per_company = int(os.getenv("MAX_SCRAPE_PER_COMPANY", "4"))
+    jobs = select_diverse_jobs(
+        jobs, max_jobs=max_jobs, max_per_company=max_per_company
+    )
     print(
         f"Combined {len(direct_jobs)} feed jobs and {len(searched_jobs)} "
         f"search jobs into {len(jobs)} unique candidates"

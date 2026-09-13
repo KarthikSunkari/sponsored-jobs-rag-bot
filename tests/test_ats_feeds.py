@@ -12,10 +12,12 @@ from etl.ats_feeds import (
     fetch_smartrecruiters,
     fetch_workday,
     is_recent,
+    is_intermediary_company,
+    jobs_are_semantic_duplicates,
     matches_job_level,
     select_diverse_jobs,
 )
-from etl.scrape_jobs import _extract_html_generic
+from etl.scrape_jobs import _extract_html_generic, google_search_jobs
 
 
 def response(payload):
@@ -238,6 +240,9 @@ def test_level_filter_rejects_upper_level_and_non_engineering_titles():
     assert matches_job_level("Software Engineer II")
     assert matches_job_level("Junior Software Engineer", "newgrad")
     assert not matches_job_level("Senior Software Engineer")
+    assert not matches_job_level("Distinguished Software Engineer")
+    assert not matches_job_level("Software Engineer (L5/6) - Infrastructure")
+    assert not matches_job_level("Software Engineering SMTS")
     assert not matches_job_level("Product Manager")
 
 
@@ -259,6 +264,55 @@ def test_deduplication_prefers_ats_identity_over_tracking_variants():
     duplicate = {**first, "job_url": first["job_url"] + "?utm_source=test"}
 
     assert deduplicate_jobs([first, duplicate]) == [first]
+
+
+def test_semantic_reposts_with_new_ids_are_collapsed():
+    common_description = " ".join(
+        f"platform-token-{index}" for index in range(60)
+    )
+    first = {
+        "source": "smartrecruiters_feed",
+        "source_board": "acme",
+        "source_job_id": "job-1",
+        "job_url": "https://jobs.smartrecruiters.com/acme/job-1",
+        "company": "Acme Inc.",
+        "title": "Software Engineer II",
+        "location": "Chicago, IL",
+        "description": common_description,
+    }
+    repost = {
+        **first,
+        "source_job_id": "job-2",
+        "job_url": "https://jobs.smartrecruiters.com/acme/job-2",
+        "location": "Remote - US",
+        "description": common_description + " updated",
+    }
+
+    assert jobs_are_semantic_duplicates(first, repost)
+    assert deduplicate_jobs([first, repost]) == [first]
+
+
+def test_same_title_roles_with_different_descriptions_are_preserved():
+    first = {
+        "company": "Acme",
+        "title": "Software Engineer",
+        "description": " ".join(f"backendalpha{index}" for index in range(50)),
+        "job_url": "https://jobs.example.com/1",
+    }
+    second = {
+        **first,
+        "description": " ".join(f"frontendomega{index}" for index in range(50)),
+        "job_url": "https://jobs.example.com/2",
+    }
+
+    assert not jobs_are_semantic_duplicates(first, second)
+    assert deduplicate_jobs([first, second]) == [first, second]
+
+
+def test_known_republishing_intermediaries_are_identified():
+    assert is_intermediary_company("Clera")
+    assert is_intermediary_company("Jobgether")
+    assert not is_intermediary_company("Speechify")
 
 
 def test_diverse_selection_caps_each_company():
@@ -294,3 +348,20 @@ def test_generic_extractor_prefers_schema_org_job_posting():
     assert job["company"] == "Acme"
     assert job["location"] == "Austin, TX, US"
     assert job["description"] == "Build APIs"
+
+
+def test_discovery_accepts_first_party_employer_career_urls():
+    serp = MagicMock()
+    serp.api_key = "configured"
+    serp.search_jobs.return_value = [
+        {
+            "link": "https://careers.americanexpress.com/en/sites/CX_1/job/123"
+        }
+    ]
+
+    with patch("etl.scrape_jobs.get_serpapi_client", return_value=serp):
+        urls = google_search_jobs("software engineer")
+
+    assert urls == [
+        "https://careers.americanexpress.com/en/sites/CX_1/job/123"
+    ]

@@ -26,6 +26,13 @@ from utils.job_location import (
         "Portugal",
         "telengana, in",
         "Karnataka, IN",
+        "Budapest, hu",
+        "Timișoara, TM, ro",
+        "Sydney",
+        "Petaling Jaya, my",
+        "SLV-San Salvador, El Salvador",
+        "Tel Aviv-Yafo, Tel Aviv District, il",
+        "Palestine, Rawabi",
     ],
 )
 def test_foreign_only_locations_are_excluded(location):
