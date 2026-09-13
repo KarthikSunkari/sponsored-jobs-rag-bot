@@ -1,4 +1,8 @@
-from agents.notifier import format_match_email, format_sponsorship_signal
+from agents.notifier import (
+    deduplicate_matches,
+    format_match_email,
+    format_sponsorship_signal,
+)
 
 
 def test_zero_dol_history_is_labeled_without_excluding_opt_candidate():
@@ -61,3 +65,33 @@ def test_email_escapes_ats_controlled_text():
     assert "<script>" not in html
     assert "&lt;script&gt;" in html
     assert "a=1&amp;b=2" in html
+
+
+def test_digest_collapses_same_job_across_resume_profiles():
+    matches = [
+        {
+            "id": 1,
+            "job_id": 10,
+            "title": "Backend Engineer",
+            "employer_name": "Acme",
+            "description": "Build APIs",
+            "llama_score": 88,
+            "resume_profile": "Agentic AI",
+        },
+        {
+            "id": 2,
+            "job_id": 10,
+            "title": "Backend Engineer",
+            "employer_name": "Acme",
+            "description": "Build APIs",
+            "llama_score": 82,
+            "resume_profile": "SDE",
+        },
+    ]
+
+    unique = deduplicate_matches(matches)
+
+    assert len(unique) == 1
+    assert unique[0]["llama_score"] == 88
+    assert unique[0]["match_ids"] == [1, 2]
+    assert unique[0]["resume_profile"] == "Agentic AI + SDE"

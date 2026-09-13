@@ -39,7 +39,8 @@ _ENGINEERING_TITLE = re.compile(
     re.IGNORECASE,
 )
 _UPPER_LEVEL_TITLE = re.compile(
-    r"\b(?:senior|sr\.?|staff|principal|lead|manager|director|architect|vp|vice president)\b",
+    r"\b(?:senior|sr\.?|staff|principal|lead|manager|director|architect|"
+    r"distinguished|fellow|smts|vp|vice president)\b|\bl[5-9](?:/[5-9])?\b",
     re.IGNORECASE,
 )
 _EARLY_CAREER_TITLE = re.compile(
@@ -53,6 +54,8 @@ _COMPANY_SUFFIX_WORDS = {
     "llc", "ltd", "limited", "plc", "software", "systems", "technologies",
     "technology", "group", "holdings", "energy", "labs",
 }
+
+_INTERMEDIARY_COMPANY_KEYS = {"clera", "jobgether"}
 
 
 @dataclass(frozen=True)
@@ -74,11 +77,59 @@ def _board_company_key(value: str) -> str:
     return "".join(word for word in words if word not in _COMPANY_SUFFIX_WORDS)
 
 
+def is_intermediary_company(value: str) -> bool:
+    """Return whether a board republishes roles for undisclosed employers."""
+    return _board_company_key(value) in _INTERMEDIARY_COMPANY_KEYS
+
+
 def canonicalize_job_url(url: str) -> str:
     """Remove tracking/application variants without changing job identity."""
     parsed = urlparse((url or "").strip())
     path = re.sub(r"/(?:apply|application)/?$", "", parsed.path, flags=re.I)
     return urlunparse((parsed.scheme, parsed.netloc.lower(), path.rstrip("/"), "", "", ""))
+
+
+def _semantic_text(value: str) -> str:
+    """Normalize ATS-controlled text for conservative repost detection."""
+    return " ".join(re.findall(r"[a-z0-9]+", (value or "").lower()))
+
+
+def _description_tokens(value: str) -> set:
+    return set(_semantic_text(value).split())
+
+
+def jobs_are_semantic_duplicates(
+    first: Dict,
+    second: Dict,
+    *,
+    description_similarity: float = 0.90,
+) -> bool:
+    """Identify reposts with a new ATS ID without merging distinct openings.
+
+    Company and title must match after normalization, and both descriptions
+    must contain enough text for a high-confidence token-overlap comparison.
+    Location is intentionally omitted because many ATS boards publish the same
+    requisition once per eligible city.
+    """
+    first_company = _board_company_key(
+        first.get("company") or first.get("employer_name") or ""
+    )
+    second_company = _board_company_key(
+        second.get("company") or second.get("employer_name") or ""
+    )
+    if not first_company or first_company != second_company:
+        return False
+    if _semantic_text(first.get("title", "")) != _semantic_text(
+        second.get("title", "")
+    ):
+        return False
+
+    first_tokens = _description_tokens(first.get("description", ""))
+    second_tokens = _description_tokens(second.get("description", ""))
+    if min(len(first_tokens), len(second_tokens)) < 40:
+        return False
+    overlap = len(first_tokens & second_tokens) / len(first_tokens | second_tokens)
+    return overlap >= description_similarity
 
 
 def matches_job_level(title: str, level: str = "all") -> bool:
@@ -455,9 +506,10 @@ def is_recent(job: Dict, lookback_days: int, now: Optional[datetime] = None) -> 
 
 
 def deduplicate_jobs(jobs: Iterable[Dict]) -> List[Dict]:
-    """Deduplicate using ATS identity first and canonical URL second."""
+    """Deduplicate by ATS identity/URL and conservatively collapse reposts."""
     seen = set()
     unique = []
+    semantic_candidates: Dict[Tuple[str, str], List[Dict]] = {}
     for job in jobs:
         identity = (
             job.get("source", "").replace("_feed", ""),
@@ -467,8 +519,21 @@ def deduplicate_jobs(jobs: Iterable[Dict]) -> List[Dict]:
         key = identity if all(identity) else (canonicalize_job_url(job.get("job_url", "")),)
         if key in seen:
             continue
+
+        semantic_group = (
+            _board_company_key(job.get("company") or ""),
+            _semantic_text(job.get("title", "")),
+        )
+        if all(semantic_group) and any(
+            jobs_are_semantic_duplicates(job, prior)
+            for prior in semantic_candidates.get(semantic_group, [])
+        ):
+            continue
+
         seen.add(key)
         unique.append(job)
+        if all(semantic_group):
+            semantic_candidates.setdefault(semantic_group, []).append(job)
     return unique
 
 

@@ -14,6 +14,7 @@ from pathlib import Path
 sys.path.append(str(Path(__file__).parent.parent))
 
 from utils.supabase_client import get_supabase_client
+from etl.ats_feeds import jobs_are_semantic_duplicates
 from utils.job_location import (
     assess_sponsorship_language,
     assess_us_job_location,
@@ -22,6 +23,44 @@ from utils.job_location import (
 from dotenv import load_dotenv
 
 load_dotenv()
+
+
+def deduplicate_matches(matches: List[Dict]) -> List[Dict]:
+    """Collapse duplicate job/profile matches into one digest entry.
+
+    All underlying match IDs are retained so a lower-scoring profile variant
+    does not reappear in the next day's email.
+    """
+    unique: List[Dict] = []
+    for match in sorted(
+        matches, key=lambda item: item.get("llama_score", 0), reverse=True
+    ):
+        duplicate = None
+        for existing in unique:
+            same_job = match.get("job_id") == existing.get("job_id")
+            semantic_repost = jobs_are_semantic_duplicates(
+                {**match, "company": match.get("employer_name", "")},
+                {**existing, "company": existing.get("employer_name", "")},
+            )
+            if same_job or semantic_repost:
+                duplicate = existing
+                break
+
+        if duplicate is None:
+            item = dict(match)
+            item["match_ids"] = [match["id"]]
+            item["resume_profiles"] = [match.get("resume_profile") or "Default"]
+            unique.append(item)
+            continue
+
+        duplicate["match_ids"].append(match["id"])
+        profile = match.get("resume_profile") or "Default"
+        if profile not in duplicate["resume_profiles"]:
+            duplicate["resume_profiles"].append(profile)
+
+    for match in unique:
+        match["resume_profile"] = " + ".join(match.pop("resume_profiles"))
+    return unique
 
 
 def format_match_email(matches: List[Dict]) -> str:
@@ -191,7 +230,7 @@ def send_daily_digest():
             )
             continue
         eligible_matches.append(match)
-    matches = eligible_matches
+    matches = deduplicate_matches(eligible_matches)
     
     if not matches:
         print("No new high-quality matches to notify.")
@@ -210,9 +249,16 @@ def send_daily_digest():
     
     if send_email(notification_email, subject, html_content):
         # Mark as notified
-        match_ids = [m['id'] for m in matches]
+        match_ids = [
+            match_id
+            for match in matches
+            for match_id in match.get("match_ids", [match["id"]])
+        ]
         client.mark_as_notified(match_ids)
-        print(f"Marked {len(match_ids)} matches as notified")
+        print(
+            f"Marked {len(match_ids)} profile matches as notified across "
+            f"{len(matches)} unique jobs"
+        )
 
 
 if __name__ == "__main__":

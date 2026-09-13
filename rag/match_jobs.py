@@ -5,8 +5,10 @@ import argparse
 import os
 import sys
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Dict, Optional, Tuple
+from dateutil import parser as date_parser
 from tqdm import tqdm
 
 sys.path.append(str(Path(__file__).parent.parent))
@@ -14,6 +16,11 @@ sys.path.append(str(Path(__file__).parent.parent))
 from utils.supabase_client import get_supabase_client
 from rag.embedding_service import get_embedding_service
 from agents.groq_client import GroqClient
+from etl.ats_feeds import (
+    is_intermediary_company,
+    jobs_are_semantic_duplicates,
+    matches_job_level,
+)
 from utils.job_location import assess_sponsorship_language, assess_us_job_location
 
 
@@ -41,21 +48,42 @@ def find_similar_jobs(
     resume_embedding: List[float],
     limit: int = 50,
     threshold: float = 0.4,
+    resume_id: Optional[int] = None,
 ) -> List[Dict]:
-    """Find similar jobs using vector similarity search."""
+    """Find fresh, unseen, diverse jobs using vector similarity search."""
     client = get_supabase_client()
 
     try:
+        candidate_pool = max(limit * 5, 200)
         top_jobs = client.search_similar_jobs(
             resume_embedding,
-            limit=limit,
+            limit=candidate_pool,
             threshold=threshold,
         )
         if not top_jobs:
             print("No job embeddings found above the similarity threshold")
             return []
 
-        job_ids = [j["job_id"] for j in top_jobs]
+        already_matched = set()
+        if resume_id is not None:
+            prior_result = client.client.table("job_matches").select(
+                "job_id"
+            ).eq("resume_id", resume_id).execute()
+            already_matched = {
+                row["job_id"] for row in (prior_result.data or [])
+            }
+            if already_matched:
+                print(
+                    f"Excluding {len(already_matched)} jobs already scored for "
+                    f"this resume profile"
+                )
+
+        job_ids = [
+            j["job_id"] for j in top_jobs if j["job_id"] not in already_matched
+        ]
+        if not job_ids:
+            print("No unseen jobs remain in the vector candidate pool")
+            return []
         # Read the JD first. Work-authorization eligibility must not depend on
         # whether this employer already appears in historical DOL filings.
         jobs_result = client.client.table("jobs").select("*").in_(
@@ -66,9 +94,27 @@ def find_similar_jobs(
         jobs_with_scores = []
         excluded_locations = []
         excluded_authorization = []
+        excluded_stale = []
+        max_age_days = int(os.getenv("MAX_JOB_AGE_DAYS", "30"))
+        cutoff = datetime.now(timezone.utc) - timedelta(days=max_age_days)
         for match in top_jobs:
+            if match["job_id"] in already_matched:
+                continue
             job = jobs_by_id.get(match["job_id"])
             if job:
+                if not matches_job_level(job.get("title", ""), "all"):
+                    continue
+                date_value = job.get("posted_date") or job.get("scraped_at")
+                if date_value:
+                    try:
+                        job_date = date_parser.parse(str(date_value))
+                        if job_date.tzinfo is None:
+                            job_date = job_date.replace(tzinfo=timezone.utc)
+                        if job_date < cutoff:
+                            excluded_stale.append(job.get("title", "Untitled"))
+                            continue
+                    except (TypeError, ValueError, OverflowError):
+                        pass
                 eligible, reason = assess_us_job_location(
                     job.get("location", ""),
                     job.get("description", ""),
@@ -102,6 +148,12 @@ def find_similar_jobs(
                 f"candidate(s): {'; '.join(excluded_authorization)}"
             )
 
+        if excluded_stale:
+            print(
+                f"Freshness filter excluded {len(excluded_stale)} job(s) older "
+                f"than {max_age_days} days"
+            )
+
         # Only after the JD passes location and work-authorization checks do we
         # attach DOL history. Missing history remains an allowed, explicit state.
         company_ids = list(
@@ -122,7 +174,50 @@ def find_similar_jobs(
             }
         for job in jobs_with_scores:
             job["companies"] = companies_by_id.get(job.get("company_id"), {})
-        return jobs_with_scores
+
+        max_per_company = int(os.getenv("MAX_MATCHES_PER_COMPANY", "3"))
+        diverse_jobs = []
+        company_counts = {}
+        semantic_groups = {}
+        duplicate_count = 0
+        company_cap_count = 0
+        intermediary_count = 0
+        for job in jobs_with_scores:
+            employer = (
+                job.get("companies", {}).get("employer_name")
+                or f"company-id:{job.get('company_id')}"
+            )
+            company_key = employer.lower().strip()
+            if is_intermediary_company(employer):
+                intermediary_count += 1
+                continue
+            comparison_job = {**job, "company": employer}
+            title_key = " ".join(
+                part.lower() for part in str(job.get("title") or "").split()
+            )
+            group_key = (company_key, title_key)
+            if any(
+                jobs_are_semantic_duplicates(comparison_job, prior)
+                for prior in semantic_groups.get(group_key, [])
+            ):
+                duplicate_count += 1
+                continue
+            if company_counts.get(company_key, 0) >= max_per_company:
+                company_cap_count += 1
+                continue
+            diverse_jobs.append(job)
+            semantic_groups.setdefault(group_key, []).append(comparison_job)
+            company_counts[company_key] = company_counts.get(company_key, 0) + 1
+            if len(diverse_jobs) >= limit:
+                break
+
+        if duplicate_count or company_cap_count or intermediary_count:
+            print(
+                f"Candidate diversity excluded {duplicate_count} semantic repost(s) "
+                f"and {company_cap_count} excess same-company role(s); skipped "
+                f"{intermediary_count} intermediary listing(s)"
+            )
+        return diverse_jobs
 
     except Exception as e:
         print(f"Error finding similar jobs: {e}")
@@ -237,6 +332,7 @@ def match_resume_profile(resume: Dict) -> bool:
         resume_embedding,
         limit=50,
         threshold=match_threshold,
+        resume_id=resume["id"],
     )
     print(
         f"Retrieval results: {len(similar_jobs)} candidates "

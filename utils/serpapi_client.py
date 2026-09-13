@@ -62,7 +62,7 @@ class SerpAPIClient:
                 "hl": "en"   # Language: English
             }
             
-            response = requests.get(self.base_url, params=params)
+            response = requests.get(self.base_url, params=params, timeout=30)
             response.raise_for_status()
             
             data = response.json()

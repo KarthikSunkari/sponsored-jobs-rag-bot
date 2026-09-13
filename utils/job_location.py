@@ -61,15 +61,21 @@ _FOREIGN_LOCATION_PATTERNS = (
     r"\b(?:ontario|quebec|alberta|british columbia|nova scotia|manitoba|"
     r"saskatchewan|new brunswick|newfoundland and labrador)\b",
     r"\b(?:europe|emea|apac|asia|australia|new zealand|singapore|japan|tokyo|"
-    r"mexico|indonesia|china|netherlands|spain|portugal|germany|france|sweden|"
+    r"mexico|el salvador|indonesia|china|netherlands|spain|portugal|hungary|"
+    r"germany|france|sweden|"
     r"denmark|finland|norway|switzerland|austria|belgium|poland|czechia|"
     r"czech republic|romania|bulgaria|ukraine|lithuania|south korea|malaysia|"
-    r"philippines|thailand|vietnam|taiwan|hong kong|israel|united arab emirates|"
+    r"philippines|thailand|vietnam|taiwan|hong kong|israel|palestine|"
+    r"united arab emirates|"
     r"uae|saudi arabia|south africa|turkey|argentina|colombia|chile|peru)\b",
     r"\b(?:berlin|munich|hamburg|frankfurt|amsterdam|stockholm|copenhagen|"
     r"helsinki|oslo|paris|madrid|barcelona|lisbon|porto|prague|warsaw|"
-    r"zurich|geneva|vienna|brussels|sofia|bucharest|kyiv|vilnius|seoul)\b",
+    r"zurich|geneva|vienna|brussels|sofia|bucharest|budapest|timisoara|timișoara|"
+    r"sydney|melbourne|petaling jaya|san salvador|tel aviv|rawabi|"
+    r"kyiv|vilnius|seoul)\b",
     r"\b(?:lithuania|south korea|republic of korea)\b",
+    r",\s*(?:HU|RO|AU|SV|MY|JP|CN|BR|MX|PT|ES|FR|GB|UK|SG|PH|TH|VN|TW|HK|"
+    r"AE|SA|ZA|TR|AR|CO|CL|PE)\b",
 )
 
 _FOREIGN_DESCRIPTION_PATTERNS = (

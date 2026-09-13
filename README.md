@@ -56,7 +56,7 @@ supabase/
 
 ## Data flow
 
-**Scraping** — `etl/scrape_jobs.py` first polls structured feeds for curated and safely learned boards, then uses the site-scoped searches in `search_queries.yaml` to discover additional listings. Boards from companies with zero DOL approvals are eligible when the board slug matches the company brand. A seven-day overlap protects against transient failed or missed runs; canonical ATS IDs/URLs prevent duplicates.
+**Scraping** — `etl/scrape_jobs.py` first polls structured feeds for curated and safely learned boards, then uses separate ATS, major-tech, and major-finance searches in `search_queries.yaml` to discover additional listings. Boards from companies with zero DOL approvals are eligible when the board slug matches the company brand. A seven-day overlap protects against transient failed or missed runs. Canonical ATS IDs/URLs plus conservative company/title/description similarity prevent repost duplicates, and each run admits at most four roles per company. Republishing intermediaries that hide the actual employer (currently Clera and Jobgether) are excluded in favor of first-party applications.
 
 **Work authorization** — The current JD is evaluated before DOL history. Roles are excluded when they explicitly require U.S. citizenship/permanent residence, a security clearance, reject OPT/STEM OPT, or state that sponsorship is unavailable. A plain “authorized to work in the U.S.” requirement remains eligible for a candidate with current OPT/STEM OPT. DOL records are shown only as historical evidence, so startups with no filings remain visible.
 
@@ -68,10 +68,14 @@ supabase/
 | SmartRecruiters | Public postings + detail APIs | Structured list/detail polling |
 | Workday | Public CXS list/detail endpoints | Structured enterprise-board polling |
 | Oracle, Eightfold, Workable, Recruitee, custom sites | Search discovery + schema.org `JobPosting` | Coverage outside direct adapters |
+| Amazon, Microsoft, Google, Meta, Apple, JPMorgan, Goldman Sachs, Amex, BofA, Citi | First-party career-site search discovery | Coverage for employers that do not expose a supported public feed |
 
 **Matching** — `rag/match_jobs.py` runs a two-stage retrieval pipeline:
-1. **Recall**: cosine similarity (pgvector IVFFlat index) between resume and job embeddings at configurable `MATCH_THRESHOLD` (default `0.40`) → top 50
-2. **Precision**: Groq GPT-OSS 20B scores each job 0-100 with structured JSON output (`response_format: json_object`) → top 20. Provider failures are deferred instead of being stored as zero-score matches.
+1. **Recall**: cosine similarity (pgvector IVFFlat index) between resume and job embeddings at configurable `MATCH_THRESHOLD` (default `0.40`) → broad candidate pool
+2. **Rotation**: remove jobs already scored for that resume, jobs older than 30 days, semantic reposts, and excess same-company results (default cap: three)
+3. **Precision**: Groq GPT-OSS 20B scores up to 20 unseen jobs from the resulting pool. Provider failures are deferred instead of being stored as zero-score matches.
+
+The notifier collapses a job matched by multiple resume profiles into one digest entry, displays all matching profiles, and marks every underlying profile match as notified.
 
 **Sponsorship** — `etl/process_sponsorship_data.py` ingests three DOL datasets:
 - H-1B Employer Data Hub (CSV) — initial/continuing approvals & denials by employer
@@ -261,7 +265,7 @@ python agents/mcp_server.py
 | Groq | Account/model-specific | LLM scoring (2s sleep between calls) |
 | GitHub Actions | 2,000 min/month | ~5 min/run × 30 days = 150 min |
 | Supabase | 500MB DB, pgvector | 18K companies + jobs fits comfortably |
-| SerpAPI | 250 searches/month | Discovery fallback only; two searches per daily run (~60/month) |
+| SerpAPI | 250 searches/month | Six targeted searches per daily run (~180/month) |
 | sentence-transformers | Local, unlimited | ~3s model load, <50ms/embedding |
 | **Total** | | **$0/month** |
 

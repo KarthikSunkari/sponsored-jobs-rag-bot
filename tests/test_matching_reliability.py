@@ -154,3 +154,42 @@ def test_jd_authorization_filter_runs_before_dol_history_lookup():
     assert [job["id"] for job in jobs] == [2]
     assert jobs[0]["companies"]["employer_name"] == "New Startup"
     companies_query.select.return_value.in_.assert_called_once_with("id", [202])
+
+
+def test_matching_excludes_previously_scored_jobs_and_caps_each_company():
+    wrapper = MagicMock()
+    wrapper.search_similar_jobs.return_value = [
+        {"job_id": job_id, "similarity": 0.9 - job_id / 100}
+        for job_id in range(1, 6)
+    ]
+    prior_query = MagicMock()
+    jobs_query = MagicMock()
+    companies_query = MagicMock()
+    wrapper.client.table.side_effect = [prior_query, jobs_query, companies_query]
+    prior_query.select.return_value.eq.return_value.execute.return_value.data = [
+        {"job_id": 1}
+    ]
+    jobs_query.select.return_value.in_.return_value.eq.return_value.execute.return_value.data = [
+        {
+            "id": job_id,
+            "company_id": 101,
+            "title": f"Software Engineer {job_id}",
+            "location": "Remote - US",
+            "description": "Build services available in the United States.",
+            "scraped_at": "2026-09-13T12:00:00Z",
+        }
+        for job_id in range(2, 6)
+    ]
+    companies_query.select.return_value.in_.return_value.execute.return_value.data = [
+        {"id": 101, "employer_name": "Acme", "total_approvals": 10}
+    ]
+
+    with patch("rag.match_jobs.get_supabase_client", return_value=wrapper), patch.dict(
+        "os.environ", {"MAX_MATCHES_PER_COMPANY": "2", "MAX_JOB_AGE_DAYS": "365"}
+    ):
+        jobs = find_similar_jobs([0.1, 0.2], resume_id=77)
+
+    assert [job["id"] for job in jobs] == [2, 3]
+    wrapper.search_similar_jobs.assert_called_once_with(
+        [0.1, 0.2], limit=250, threshold=0.4
+    )
