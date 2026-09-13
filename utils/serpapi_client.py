@@ -1,5 +1,5 @@
 # SerpAPI Integration - Reliable Google Search Alternative
-# 100 free searches/month, no rate limiting, works perfectly
+# 250 free searches/month at the time of writing; quota is account-controlled.
 
 import os
 import requests
@@ -14,7 +14,7 @@ class SerpAPIClient:
     SerpAPI client for reliable Google Search results.
     
     Why SerpAPI:
-    - 100 free searches/month (perfect for daily scraping)
+    - Current free plan supports 250 searches/month
     - No rate limiting or blocking
     - Returns clean, structured JSON
     - Handles CAPTCHAs automatically
