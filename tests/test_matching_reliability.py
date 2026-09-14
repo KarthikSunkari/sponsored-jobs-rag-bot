@@ -88,24 +88,28 @@ def test_notification_matches_include_zero_history_companies_and_descriptions():
     wrapper.client = MagicMock()
     matches_query = MagicMock()
     wrapper.client.table.return_value = matches_query
-    matches_query.select.return_value.eq.return_value.gte.return_value.order.return_value.execute.return_value.data = [
-        {
-            "id": 10,
-            "job_id": 7,
-            "llama_score": 82,
-            "jobs": {
-                "title": "AI Engineer",
-                "location": "Remote - US",
-                "job_url": "https://example.com/job/7",
-                "description": "Available in the United States.",
-                "companies": {
-                    "employer_name": "New Startup",
-                    "approval_rate": 0,
-                    "total_approvals": 0,
-                },
+    for method in ("select", "eq", "gte", "order", "range"):
+        getattr(matches_query, method).return_value = matches_query
+    row = {
+        "id": 10,
+        "job_id": 7,
+        "llama_score": 82,
+        "jobs": {
+            "title": "AI Engineer",
+            "location": "Remote - US",
+            "job_url": "https://example.com/job/7",
+            "description": "Available in the United States.",
+            "companies": {
+                "employer_name": "New Startup",
+                "approval_rate": 0,
+                "total_approvals": 0,
             },
-            "user_resume": {"profile_name": "Agentic AI"},
-        }
+        },
+        "user_resume": {"profile_name": "Agentic AI"},
+    }
+    matches_query.execute.side_effect = [
+        MagicMock(data=[row]),
+        MagicMock(data=[]),
     ]
 
     matches = wrapper.get_unnotified_matches()
@@ -121,9 +125,9 @@ def test_notification_query_errors_are_not_treated_as_no_matches():
     wrapper.client = MagicMock()
     matches_query = MagicMock()
     wrapper.client.table.return_value = matches_query
-    matches_query.select.return_value.eq.return_value.gte.return_value.order.return_value.execute.side_effect = TimeoutError(
-        "read timed out"
-    )
+    for method in ("select", "eq", "gte", "order", "range"):
+        getattr(matches_query, method).return_value = matches_query
+    matches_query.execute.side_effect = TimeoutError("read timed out")
 
     with pytest.raises(TimeoutError, match="read timed out"):
         wrapper.get_unnotified_matches()

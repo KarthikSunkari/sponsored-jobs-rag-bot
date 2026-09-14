@@ -144,21 +144,34 @@ class SupabaseClient:
     
     def get_unnotified_matches(self, min_score: int = 80) -> List[Dict]:
         """Get unnotified matches without gating on historical DOL activity."""
-        result = self.client.table("job_matches").select(
-            "id,job_id,cosine_similarity,llama_score,llama_reasoning,"
-            "is_notified,matched_at,"
-            "jobs!inner(title,location,job_url,description,"
-            "companies(employer_name,approval_rate,total_approvals,"
-            "h1b_approvals,perm_approvals,lca_approvals)),"
-            "user_resume!inner(profile_name)"
-        ).eq(
-            "is_notified", False
-        ).gte("llama_score", min_score).order(
-            "llama_score", desc=True
-        ).execute()
+        page_size = int(os.getenv("SUPABASE_NOTIFICATION_PAGE_SIZE", "100"))
+        rows = []
+        start = 0
+        while True:
+            result = self.client.table("job_matches").select(
+                "id,job_id,cosine_similarity,llama_score,llama_reasoning,"
+                "is_notified,matched_at,"
+                "jobs!inner(title,location,job_url,description,"
+                "companies(employer_name,approval_rate,total_approvals,"
+                "h1b_approvals,perm_approvals,lca_approvals)),"
+                "user_resume!inner(profile_name)"
+            ).eq(
+                "is_notified", False
+            ).gte("llama_score", min_score).order(
+                "llama_score", desc=True
+            ).order("id").range(
+                start, start + page_size - 1
+            ).execute()
+            page = result.data or []
+            if not page:
+                break
+            rows.extend(page)
+            # Advance by what the server actually returned because the project
+            # may impose a lower maximum-row limit than our requested page.
+            start += len(page)
 
         matches = []
-        for row in result.data or []:
+        for row in rows:
             job = row.get("jobs") or {}
             company = job.get("companies") or {}
             resume = row.get("user_resume") or {}
