@@ -1,5 +1,7 @@
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from agents.groq_client import GroqClient
 from rag.match_jobs import find_similar_jobs, score_with_llama
 from utils.supabase_client import SupabaseClient
@@ -112,6 +114,19 @@ def test_notification_matches_include_zero_history_companies_and_descriptions():
     assert matches[0]["employer_name"] == "New Startup"
     assert matches[0]["total_approvals"] == 0
     assert matches[0]["resume_profile"] == "Agentic AI"
+
+
+def test_notification_query_errors_are_not_treated_as_no_matches():
+    wrapper = SupabaseClient.__new__(SupabaseClient)
+    wrapper.client = MagicMock()
+    matches_query = MagicMock()
+    wrapper.client.table.return_value = matches_query
+    matches_query.select.return_value.eq.return_value.gte.return_value.order.return_value.execute.side_effect = TimeoutError(
+        "read timed out"
+    )
+
+    with pytest.raises(TimeoutError, match="read timed out"):
+        wrapper.get_unnotified_matches()
 
 
 def test_jd_authorization_filter_runs_before_dol_history_lookup():
