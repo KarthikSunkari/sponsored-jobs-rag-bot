@@ -1,7 +1,12 @@
+from unittest.mock import MagicMock, patch
+
+import pytest
+
 from agents.notifier import (
     deduplicate_matches,
     format_match_email,
     format_sponsorship_signal,
+    send_daily_digest,
 )
 
 
@@ -95,3 +100,48 @@ def test_digest_collapses_same_job_across_resume_profiles():
     assert unique[0]["llama_score"] == 88
     assert unique[0]["match_ids"] == [1, 2]
     assert unique[0]["resume_profile"] == "Agentic AI + SDE"
+
+
+def test_digest_retires_ineligible_pending_matches():
+    client = MagicMock()
+    client.get_unnotified_matches.return_value = [
+        {
+            "id": 9,
+            "title": "Software Engineer",
+            "location": "Berlin, Germany",
+            "description": "Build distributed services.",
+        }
+    ]
+    client.mark_as_notified.return_value = True
+
+    with patch("agents.notifier.get_supabase_client", return_value=client), patch(
+        "agents.notifier.send_email"
+    ) as send_email:
+        send_daily_digest()
+
+    client.mark_as_notified.assert_called_once_with([9])
+    send_email.assert_not_called()
+
+
+def test_digest_fails_workflow_when_smtp_rejects_message():
+    client = MagicMock()
+    client.get_unnotified_matches.return_value = [
+        {
+            "id": 10,
+            "job_id": 20,
+            "title": "Software Engineer",
+            "employer_name": "Acme",
+            "location": "Remote - US",
+            "description": "Build distributed services in the United States.",
+            "llama_score": 85,
+            "resume_profile": "SDE",
+        }
+    ]
+
+    with patch("agents.notifier.get_supabase_client", return_value=client), patch(
+        "agents.notifier.send_email", return_value=False
+    ), patch.dict("os.environ", {"NOTIFICATION_EMAIL": "candidate@example.com"}):
+        with pytest.raises(RuntimeError, match="SMTP did not accept"):
+            send_daily_digest()
+
+    client.mark_as_notified.assert_not_called()

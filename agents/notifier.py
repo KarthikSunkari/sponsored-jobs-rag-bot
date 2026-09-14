@@ -209,6 +209,7 @@ def send_daily_digest():
     matches = client.get_unnotified_matches(min_score=min_score)
 
     eligible_matches = []
+    rejected_match_ids = []
     for match in matches:
         eligible, reason = assess_us_job_location(
             match.get("location", ""),
@@ -219,6 +220,7 @@ def send_daily_digest():
                 f"Skipping non-US notification: {match.get('title', 'Untitled')} "
                 f"({match.get('location', 'unknown')}) — {reason}"
             )
+            rejected_match_ids.append(match["id"])
             continue
         authorization_eligible, authorization_reason = assess_sponsorship_language(
             match.get("description", ""), match.get("title", "")
@@ -228,8 +230,15 @@ def send_daily_digest():
                 f"Skipping work-authorization-incompatible notification: "
                 f"{match.get('title', 'Untitled')} — {authorization_reason}"
             )
+            rejected_match_ids.append(match["id"])
             continue
         eligible_matches.append(match)
+
+    if rejected_match_ids:
+        if not client.mark_as_notified(rejected_match_ids):
+            raise RuntimeError("Failed to retire ineligible notification matches")
+        print(f"Retired {len(rejected_match_ids)} ineligible pending matches")
+
     matches = deduplicate_matches(eligible_matches)
     
     if not matches:
@@ -241,24 +250,26 @@ def send_daily_digest():
     # Format and send email
     notification_email = os.getenv("NOTIFICATION_EMAIL")
     if not notification_email:
-        print("NOTIFICATION_EMAIL not configured")
-        return
+        raise RuntimeError("NOTIFICATION_EMAIL not configured")
     
     subject = f"🎯 {len(matches)} New OPT-Compatible Job Matches - {datetime.now().strftime('%Y-%m-%d')}"
     html_content = format_match_email(matches)
     
-    if send_email(notification_email, subject, html_content):
-        # Mark as notified
-        match_ids = [
-            match_id
-            for match in matches
-            for match_id in match.get("match_ids", [match["id"]])
-        ]
-        client.mark_as_notified(match_ids)
-        print(
-            f"Marked {len(match_ids)} profile matches as notified across "
-            f"{len(matches)} unique jobs"
-        )
+    if not send_email(notification_email, subject, html_content):
+        raise RuntimeError("SMTP did not accept the digest")
+
+    # Mark as notified only after SMTP accepts the message.
+    match_ids = [
+        match_id
+        for match in matches
+        for match_id in match.get("match_ids", [match["id"]])
+    ]
+    if not client.mark_as_notified(match_ids):
+        raise RuntimeError("Digest sent, but matches could not be marked notified")
+    print(
+        f"Marked {len(match_ids)} profile matches as notified across "
+        f"{len(matches)} unique jobs"
+    )
 
 
 if __name__ == "__main__":

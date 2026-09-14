@@ -4,6 +4,7 @@ Supabase client utility with pgvector support.
 import os
 from typing import Optional, List, Dict, Any
 from supabase import create_client, Client
+from supabase.lib.client_options import ClientOptions
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -21,7 +22,12 @@ class SupabaseClient:
                 "SUPABASE_URL and SUPABASE_SERVICE_KEY (or SUPABASE_KEY) must be set"
             )
         
-        self.client: Client = create_client(url, key)
+        query_timeout = float(os.getenv("SUPABASE_QUERY_TIMEOUT_SECONDS", "30"))
+        self.client: Client = create_client(
+            url,
+            key,
+            options=ClientOptions(postgrest_client_timeout=query_timeout),
+        )
     
     def insert_company(self, company_data: Dict[str, Any]) -> Optional[Dict]:
         """Insert or update company sponsorship data."""
@@ -138,43 +144,39 @@ class SupabaseClient:
     
     def get_unnotified_matches(self, min_score: int = 80) -> List[Dict]:
         """Get unnotified matches without gating on historical DOL activity."""
-        try:
-            result = self.client.table("job_matches").select(
-                "id,job_id,cosine_similarity,llama_score,llama_reasoning,"
-                "is_notified,matched_at,"
-                "jobs!inner(title,location,job_url,description,"
-                "companies(employer_name,approval_rate,total_approvals,"
-                "h1b_approvals,perm_approvals,lca_approvals)),"
-                "user_resume!inner(profile_name)"
-            ).eq(
-                "is_notified", False
-            ).gte("llama_score", min_score).order(
-                "llama_score", desc=True
-            ).execute()
+        result = self.client.table("job_matches").select(
+            "id,job_id,cosine_similarity,llama_score,llama_reasoning,"
+            "is_notified,matched_at,"
+            "jobs!inner(title,location,job_url,description,"
+            "companies(employer_name,approval_rate,total_approvals,"
+            "h1b_approvals,perm_approvals,lca_approvals)),"
+            "user_resume!inner(profile_name)"
+        ).eq(
+            "is_notified", False
+        ).gte("llama_score", min_score).order(
+            "llama_score", desc=True
+        ).execute()
 
-            matches = []
-            for row in result.data or []:
-                job = row.get("jobs") or {}
-                company = job.get("companies") or {}
-                resume = row.get("user_resume") or {}
-                matches.append({
-                    **{k: v for k, v in row.items() if k not in {"jobs", "user_resume"}},
-                    "title": job.get("title"),
-                    "location": job.get("location"),
-                    "job_url": job.get("job_url"),
-                    "description": job.get("description", ""),
-                    "employer_name": company.get("employer_name") or "Unknown company",
-                    "approval_rate": company.get("approval_rate") or 0,
-                    "total_approvals": company.get("total_approvals") or 0,
-                    "h1b_approvals": company.get("h1b_approvals") or 0,
-                    "perm_approvals": company.get("perm_approvals") or 0,
-                    "lca_approvals": company.get("lca_approvals") or 0,
-                    "resume_profile": resume.get("profile_name") or "Default",
-                })
-            return matches
-        except Exception as e:
-            print(f"Error fetching unnotified matches: {e}")
-            return []
+        matches = []
+        for row in result.data or []:
+            job = row.get("jobs") or {}
+            company = job.get("companies") or {}
+            resume = row.get("user_resume") or {}
+            matches.append({
+                **{k: v for k, v in row.items() if k not in {"jobs", "user_resume"}},
+                "title": job.get("title"),
+                "location": job.get("location"),
+                "job_url": job.get("job_url"),
+                "description": job.get("description", ""),
+                "employer_name": company.get("employer_name") or "Unknown company",
+                "approval_rate": company.get("approval_rate") or 0,
+                "total_approvals": company.get("total_approvals") or 0,
+                "h1b_approvals": company.get("h1b_approvals") or 0,
+                "perm_approvals": company.get("perm_approvals") or 0,
+                "lca_approvals": company.get("lca_approvals") or 0,
+                "resume_profile": resume.get("profile_name") or "Default",
+            })
+        return matches
     
     def mark_as_notified(self, match_ids: List[int]) -> bool:
         """Mark matches as notified."""
