@@ -30,6 +30,7 @@ from etl.ats_feeds import (
     is_recent,
     is_intermediary_company,
     jobs_are_semantic_duplicates,
+    normalize_workday_url,
     load_seed_targets,
     matches_job_level,
     merge_targets,
@@ -527,6 +528,7 @@ def extract_job_details(url: str) -> Optional[Dict]:
     falls back to HTML parsing for others (Lever, Workday, etc.).
     """
     try:
+        url = normalize_workday_url(url)
         # Route to the best extraction method per platform
         if 'greenhouse.io' in url:
             result = _extract_greenhouse(url)

@@ -57,6 +57,20 @@ _COMPANY_SUFFIX_WORDS = {
 
 _INTERMEDIARY_COMPANY_KEYS = {"clera", "jobgether"}
 
+WORKDAY_TENANT_SLUGS = {
+    "nvidia": "NVIDIAExternalCareerSite",
+    "workday": "Workday",
+    "netflix": "netflix",
+    "highmarkhealth": "highmark",
+    "macu": "macu_careers",
+    "snapchat": "snap",
+    "ccf": "clevelandcliniccareers",
+    "stryker": "strykercareers",
+    "flybreeze": "breeze_airways",
+    "usbank": "US_Bank_Careers",
+    "humana": "humana_external_career_site",
+}
+
 
 @dataclass(frozen=True)
 class FeedTarget:
@@ -82,8 +96,67 @@ def is_intermediary_company(value: str) -> bool:
     return _board_company_key(value) in _INTERMEDIARY_COMPANY_KEYS
 
 
+def normalize_workday_url(url: str, tenant_slug: Optional[str] = None) -> str:
+    """Return a browser-safe canonical URL for a Workday job posting.
+
+    Search engines sometimes expose Workday's internal ``/job/...`` route
+    without the locale and external-career-site slug required by Workday's
+    multi-tenant router. Existing complete job URLs are preserved, aside from
+    removal of query/fragment trackers.
+    """
+    original = url
+    parsed = urlparse((url or "").strip())
+    host = (parsed.hostname or "").lower()
+    if not (host == "myworkdayjobs.com" or host.endswith(".myworkdayjobs.com")):
+        return original
+
+    segments = [part for part in parsed.path.split("/") if part]
+    lowered = [part.lower() for part in segments]
+    if "job" not in lowered:
+        return original
+
+    job_index = lowered.index("job")
+    prefix = segments[:job_index]
+    job_tail = segments[job_index + 1:]
+    while job_tail and job_tail[-1].lower() in {"apply", "application"}:
+        job_tail.pop()
+    if not job_tail:
+        return original
+
+    locale_pattern = re.compile(r"^[a-z]{2}-[a-z]{2}$", re.IGNORECASE)
+    has_locale = bool(prefix and locale_pattern.fullmatch(prefix[0]))
+    has_tenant = len(prefix) >= (2 if has_locale else 1)
+
+    if has_locale and has_tenant:
+        # This is already a fully routed Workday URL. Do not remove a location
+        # segment from a URL Workday itself emitted.
+        canonical_segments = ["en-US", *prefix[1:], "job", *job_tail]
+    elif not has_locale and has_tenant:
+        canonical_segments = ["en-US", *prefix, "job", *job_tail]
+    else:
+        subdomain = host.split(".", 1)[0]
+        resolved_tenant = (
+            (tenant_slug or "").strip("/")
+            or WORKDAY_TENANT_SLUGS.get(subdomain)
+            or subdomain.title()
+        )
+        # Broken search URLs commonly include an internal location between
+        # /job/ and the final requisition slug. The final segment is the stable
+        # public requisition route once tenant routing is restored.
+        requisition_path = [job_tail[-1]] if len(job_tail) > 1 else job_tail
+        canonical_segments = [
+            "en-US", resolved_tenant, "job", *requisition_path
+        ]
+
+    netloc = parsed.netloc.lower()
+    return urlunparse(
+        ("https", netloc, "/" + "/".join(canonical_segments), "", "", "")
+    )
+
+
 def canonicalize_job_url(url: str) -> str:
     """Remove tracking/application variants without changing job identity."""
+    url = normalize_workday_url(url)
     parsed = urlparse((url or "").strip())
     path = re.sub(r"/(?:apply|application)/?$", "", parsed.path, flags=re.I)
     return urlunparse((parsed.scheme, parsed.netloc.lower(), path.rstrip("/"), "", "", ""))
@@ -236,7 +309,7 @@ def discover_targets(known_jobs: Iterable[Dict]) -> List[FeedTarget]:
     """Derive feed coordinates from job URLs already present in the database."""
     targets: Dict[Tuple[str, str, str], FeedTarget] = {}
     for row in known_jobs:
-        url = row.get("job_url") or ""
+        url = normalize_workday_url(row.get("job_url") or "")
         parsed = urlparse(url)
         host = parsed.netloc.lower()
         parts = [part for part in parsed.path.split("/") if part]
@@ -443,7 +516,10 @@ def fetch_workday(target: FeedTarget, http=requests) -> List[Dict]:
                 title=item.get("title") or summary.get("title", ""),
                 company=target.company, location="; ".join(filter(None, locations)),
                 description=item.get("jobDescription", ""),
-                job_url=f"{base_url}{external_path}", source="workday_feed",
+                job_url=normalize_workday_url(
+                    f"{base_url}{external_path}", target.site
+                ),
+                source="workday_feed",
                 posted_date=_relative_workday_date(
                     item.get("postedOn") or summary.get("postedOn", "")
                 ),

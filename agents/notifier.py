@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.append(str(Path(__file__).parent.parent))
 
 from utils.supabase_client import get_supabase_client
-from etl.ats_feeds import jobs_are_semantic_duplicates
+from etl.ats_feeds import jobs_are_semantic_duplicates, normalize_workday_url
 from utils.job_location import (
     assess_sponsorship_language,
     assess_us_job_location,
@@ -102,7 +102,10 @@ def format_match_email(matches: List[Dict]) -> str:
         score = match.get('llama_score', 0)
         profile = escape(str(match.get('resume_profile') or 'Default'))
         reasoning = escape(str(match.get('llama_reasoning') or 'No reasoning available'))
-        job_url = escape(str(match.get('job_url') or '#'), quote=True)
+        job_url = escape(
+            normalize_workday_url(str(match.get('job_url') or '#')),
+            quote=True,
+        )
         sponsorship_signal = escape(format_sponsorship_signal(match))
         
         match_html = """

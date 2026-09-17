@@ -15,9 +15,14 @@ from etl.ats_feeds import (
     is_intermediary_company,
     jobs_are_semantic_duplicates,
     matches_job_level,
+    normalize_workday_url,
     select_diverse_jobs,
 )
-from etl.scrape_jobs import _extract_html_generic, google_search_jobs
+from etl.scrape_jobs import (
+    _extract_html_generic,
+    extract_job_details,
+    google_search_jobs,
+)
 
 
 def response(payload):
@@ -31,6 +36,80 @@ def test_canonical_url_removes_tracking_and_apply_variant():
     url = "https://jobs.lever.co/acme/abc-123/apply?lever-source=test#form"
 
     assert canonicalize_job_url(url) == "https://jobs.lever.co/acme/abc-123"
+
+
+def test_normalize_nvidia_workday_url_adds_locale_and_tenant():
+    url = (
+        "https://nvidia.wd5.myworkdayjobs.com/job/US-CA-Santa-Clara/"
+        "Software-Engineer_JR2023749?source=google"
+    )
+
+    assert normalize_workday_url(url) == (
+        "https://nvidia.wd5.myworkdayjobs.com/en-US/"
+        "NVIDIAExternalCareerSite/job/Software-Engineer_JR2023749"
+    )
+
+
+def test_normalize_workday_corporate_url_adds_default_site():
+    url = (
+        "https://workday.wd5.myworkdayjobs.com/job/USA-CO-Boulder/"
+        "Software-Development-Engineer_JR-0107838"
+    )
+
+    assert normalize_workday_url(url) == (
+        "https://workday.wd5.myworkdayjobs.com/en-US/Workday/job/"
+        "Software-Development-Engineer_JR-0107838"
+    )
+
+
+def test_normalize_valid_workday_url_is_idempotent():
+    url = (
+        "https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite/"
+        "job/US-CA-Santa-Clara/Software-Engineer_JR2023749"
+    )
+
+    assert normalize_workday_url(url) == url
+
+
+def test_normalize_non_workday_urls_returns_them_untouched():
+    urls = [
+        "https://jobs.ashbyhq.com/acme/abc?utm_source=google",
+        "https://jobs.lever.co/acme/abc/apply?lever-source=google",
+        "https://boards.greenhouse.io/acme/jobs/123#application",
+    ]
+
+    assert [normalize_workday_url(url) for url in urls] == urls
+
+
+def test_normalize_unknown_workday_tenant_uses_override_or_subdomain():
+    url = "https://acme.wd1.myworkdayjobs.com/job/Austin/Engineer_R1"
+
+    assert normalize_workday_url(url, "AcmeExternal") == (
+        "https://acme.wd1.myworkdayjobs.com/en-US/AcmeExternal/job/Engineer_R1"
+    )
+    assert normalize_workday_url(url) == (
+        "https://acme.wd1.myworkdayjobs.com/en-US/Acme/job/Engineer_R1"
+    )
+
+
+def test_scraper_normalizes_workday_url_before_request_and_storage():
+    broken = (
+        "https://nvidia.wd5.myworkdayjobs.com/job/US-CA-Santa-Clara/"
+        "Software-Engineer_JR2023749"
+    )
+    canonical = (
+        "https://nvidia.wd5.myworkdayjobs.com/en-US/"
+        "NVIDIAExternalCareerSite/job/Software-Engineer_JR2023749"
+    )
+
+    with patch(
+        "etl.scrape_jobs._extract_html_generic",
+        return_value={"title": "Software Engineer"},
+    ) as extract:
+        job = extract_job_details(broken)
+
+    extract.assert_called_once_with(canonical)
+    assert job["job_url"] == canonical
 
 
 def test_targets_are_discovered_from_existing_job_urls():
@@ -233,6 +312,10 @@ def test_workday_uses_cxs_list_and_detail_endpoints():
 
     assert [job["source_job_id"] for job in jobs] == ["R1"]
     assert jobs[0]["location"] == "US, TX, Austin; US, Remote"
+    assert jobs[0]["job_url"] == (
+        "https://acme.wd1.myworkdayjobs.com/en-US/jobs/job/"
+        "Platform-Software-Engineer_R1"
+    )
     assert http.get.call_count == 1
 
 
