@@ -72,6 +72,29 @@ def test_email_escapes_ats_controlled_text():
     assert "a=1&amp;b=2" in html
 
 
+def test_email_normalizes_previously_stored_workday_link():
+    html = format_match_email(
+        [
+            {
+                "title": "Software Engineer",
+                "employer_name": "NVIDIA",
+                "location": "Santa Clara, CA",
+                "llama_score": 90,
+                "description": "Build distributed services.",
+                "job_url": (
+                    "https://nvidia.wd5.myworkdayjobs.com/job/"
+                    "US-CA-Santa-Clara/Software-Engineer_JR2023749"
+                ),
+            }
+        ]
+    )
+
+    assert (
+        "https://nvidia.wd5.myworkdayjobs.com/en-US/"
+        "NVIDIAExternalCareerSite/job/Software-Engineer_JR2023749"
+    ) in html
+
+
 def test_digest_collapses_same_job_across_resume_profiles():
     matches = [
         {
