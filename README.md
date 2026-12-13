@@ -258,6 +258,14 @@ python agents/groq_client.py
 python agents/mcp_server.py
 ```
 
+## Evaluation
+
+Both retrieval stages are measured against my real apply/skip decisions:
+recall@50 for the vector stage, precision@20 and nDCG@20 for the LLM rerank
+(compared with cosine order on the same pool), judge agreement and Cohen's kappa at
+the digest threshold, and calibration of the LLM score. See [`EVALS.md`](EVALS.md)
+for the labeling workflow, metrics and known biases.
+
 ## Cost
 
 | Service | Free tier | Bottleneck |
